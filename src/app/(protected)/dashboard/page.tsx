@@ -7,6 +7,34 @@ import LastRaceRecap from "@/components/dashboard/LastRaceRecap";
 import NextRacePicksStatus from "@/components/dashboard/NextRacePicksStatus";
 import { getRemainingTokens } from "@/lib/scoring";
 import { DRIVERS } from "@/lib/constants";
+import { applyFerrariOverrideForRace, getFinalRaceId } from "@/lib/seasonFinale";
+import SeasonFinaleReveal from "@/components/dashboard/SeasonFinaleReveal";
+import PodiumCelebration from "@/components/dashboard/PodiumCelebration";
+
+// Podium final (top 3) une fois le dernier GP de la saison résulté — null si
+// la saison n'est pas encore terminée.
+async function getSeasonPodium(season: number, finalRaceId: number | null) {
+  if (!finalRaceId) return null;
+  const finalResult = await prisma.raceResult.findUnique({ where: { raceId: finalRaceId } });
+  if (!finalResult) return null;
+
+  const scores = await prisma.score.groupBy({
+    by: ["userId"],
+    where: { race: { season } },
+    _sum: { points: true },
+  });
+  const userIds = scores.map((s) => s.userId);
+  const users = await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } });
+
+  return scores
+    .map((s) => ({
+      userId: s.userId,
+      name: users.find((u) => u.id === s.userId)?.name ?? "Inconnu",
+      totalPoints: s._sum.points ?? 0,
+    }))
+    .sort((a, b) => b.totalPoints - a.totalPoints)
+    .slice(0, 3);
+}
 
 // Course dont la deadline est passée mais sans résultat encore (week-end en cours)
 async function getActiveRace(now: Date, year: number) {
@@ -84,13 +112,16 @@ async function getMyPickForRace(userId: string, raceId: number) {
 }
 
 async function getRacePicksStatus(raceId: number) {
-  const [allUsers, picks] = await Promise.all([
+  const [allUsers, rawPicks] = await Promise.all([
     prisma.user.findMany({ select: { id: true, name: true } }),
     prisma.pick.findMany({
       where: { raceId },
       select: { userId: true, driver1: true, driver2: true, team: true, strategy: true, drsTarget: true },
     }),
   ]);
+  // Stratégie Ferrari : le pilote imposé ne surcharge le pick #2 de la cible
+  // qu'une fois les picks verrouillés (deadline passée) — jamais avant.
+  const picks = await applyFerrariOverrideForRace(raceId, rawPicks);
   const picksByUserId = new Map(picks.map((p) => [p.userId, p]));
   return allUsers.map((u) => ({
     id: u.id,
@@ -111,11 +142,12 @@ async function getLastRaceRecap(currentYear: number) {
 
   const lastRace = racesWithResults[0];
 
-  const [picks, scores, allUsers] = await Promise.all([
+  const [rawPicks, scores, allUsers] = await Promise.all([
     prisma.pick.findMany({ where: { raceId: lastRace.id } }),
     prisma.score.findMany({ where: { raceId: lastRace.id } }),
     prisma.user.findMany({ select: { id: true, name: true } }),
   ]);
+  const picks = await applyFerrariOverrideForRace(lastRace.id, rawPicks);
 
   const entries = picks
     .map((p) => {
@@ -149,13 +181,15 @@ async function getLastRaceRecap(currentYear: number) {
 async function getProvisionalRecap(race: { id: number; name: string; round: number; location: string; date: Date; hasSprint: boolean } | null) {
   if (!race) return null;
 
-  const [picks, provisionalScores, allUsers] = await Promise.all([
+  const [rawPicks, provisionalScores, allUsers] = await Promise.all([
     prisma.pick.findMany({ where: { raceId: race.id } }),
     prisma.provisionalScore.findMany({ where: { raceId: race.id } }),
     prisma.user.findMany({ select: { id: true, name: true } }),
   ]);
 
   if (provisionalScores.length === 0) return null;
+
+  const picks = await applyFerrariOverrideForRace(race.id, rawPicks);
 
   const entries = picks
     .map((p) => {
@@ -191,7 +225,7 @@ export default async function DashboardPage() {
 
   const activeRace = await getActiveRace(now, currentYear);
 
-  const [nextPickRace, leaderboard, myPicks, allUsers] = await Promise.all([
+  const [nextPickRace, leaderboard, myPicks, allUsers, finalRaceId] = await Promise.all([
     getNextPickRace(now, currentYear, activeRace?.date ?? null),
     getLeaderboard(),
     getMyPicks(userId),
@@ -199,6 +233,7 @@ export default async function DashboardPage() {
       where: { id: { not: userId } },
       select: { id: true, name: true },
     }),
+    getFinalRaceId(currentYear),
   ]);
 
   // Course affichée dans NextRacePicksStatus :
@@ -206,18 +241,19 @@ export default async function DashboardPage() {
   // - sinon nextPickRace si on est en semaine de course (picks cachés avant deadline)
   const raceForStatus = activeRace ?? nextPickRace;
 
-  const [existingPick, lastRaceRecap, picksStatus, provisionalRecap] = await Promise.all([
+  const [existingPick, lastRaceRecap, picksStatus, provisionalRecap, seasonPodium] = await Promise.all([
     nextPickRace ? getMyPickForRace(userId, nextPickRace.id) : Promise.resolve(null),
     getLastRaceRecap(currentYear),
     raceForStatus ? getRacePicksStatus(raceForStatus.id) : Promise.resolve([]),
     getProvisionalRecap(activeRace),
+    getSeasonPodium(currentYear, finalRaceId),
   ]);
 
   // Picks de la saison courante, hors pick de la prochaine course à picker
   const pastSeasonPicks = myPicks.filter(
     (p) => p.race.season === currentYear && p.raceId !== nextPickRace?.id
   );
-  const remainingTokens = getRemainingTokens(pastSeasonPicks, currentYear);
+  const remainingTokens = getRemainingTokens(pastSeasonPicks, currentYear, finalRaceId);
 
   const energyRecords = await prisma.driverEnergy.findMany({
     where: { userId, season: currentYear },
@@ -243,12 +279,18 @@ export default async function DashboardPage() {
       ? now >= (nextPickRace.deadline ?? nextPickRace.date)
       : false;
 
+  // Dernier GP de la saison : plus de stratégies classiques, remplacées par
+  // l'encart bonus/malus de finale directement dans le formulaire de picks.
+  const isFinalRace = !!nextPickRace && nextPickRace.id === finalRaceId;
+
   return (
     <div className="space-y-8">
       <div>
         <h1 className="text-3xl font-bold text-white">Dashboard</h1>
         <p className="text-gray-400 mt-1">Saison {currentYear}</p>
       </div>
+
+      {seasonPodium && <PodiumCelebration podium={seasonPodium} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
         {/* Prochain GP - Formulaire de picks */}
@@ -260,6 +302,7 @@ export default async function DashboardPage() {
               energyMap={energyMap}
               remainingTokens={remainingTokens}
               otherUsers={allUsers}
+              isFinalRace={isFinalRace}
             />
           ) : (
             <div className="bg-gray-900 rounded-xl border border-gray-800 p-6">
@@ -316,6 +359,9 @@ export default async function DashboardPage() {
           }))}
         />
       )}
+
+      {/* Bonus/malus de finale — révélés à tous en même temps que les picks */}
+      <SeasonFinaleReveal />
 
     </div>
   );

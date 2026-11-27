@@ -2,6 +2,7 @@ import { prisma } from "./prisma";
 import { DRIVERS } from "./constants";
 import { applyRaceToEnergy, EnergyMap, RaceOutcomeForEnergy } from "./energy";
 import { calculateAllScoresWithBreakdown, DriverResultData, PickData } from "./scoring";
+import { getFinalRaceId, overrideCrevaison, overrideFerrariDriver2, applySeasonFinaleScoreEffects } from "./seasonFinale";
 
 export type PreviewRaceResultInput = {
   raceId: number;
@@ -26,11 +27,11 @@ export async function previewRaceScores(
   const race = await prisma.race.findUnique({ where: { id: input.raceId } });
   if (!race) return null;
 
-  const picks = await prisma.pick.findMany({ where: { raceId: input.raceId } });
-  if (picks.length === 0) return { scores: {}, breakdowns: {} };
+  const rawPicks = await prisma.pick.findMany({ where: { raceId: input.raceId } });
+  if (rawPicks.length === 0) return { scores: {}, breakdowns: {} };
 
   const energyRecords = await prisma.driverEnergy.findMany({
-    where: { userId: { in: picks.map((p) => p.userId) }, season: race.season },
+    where: { userId: { in: rawPicks.map((p) => p.userId) }, season: race.season },
   });
   const energyByUser: Record<string, EnergyMap> = {};
   for (const rec of energyRecords) {
@@ -38,8 +39,18 @@ export async function previewRaceScores(
     energyByUser[rec.userId][rec.driverCode] = rec.energy;
   }
 
+  const finalRaceId = await getFinalRaceId(race.season);
+  const isFinale = finalRaceId !== null && input.raceId === finalRaceId;
+  const finaleBonuses = isFinale
+    ? await prisma.seasonFinaleBonus.findMany({ where: { season: race.season, raceId: input.raceId } })
+    : [];
+  const driverResults = isFinale ? overrideCrevaison(input.driverResults, finaleBonuses) : input.driverResults;
+  // Stratégie Ferrari : surcharge le pick #2 de la cible seulement ici, au
+  // calcul — jamais révélé avant que les picks ne soient verrouillés.
+  const picks = isFinale ? overrideFerrariDriver2(rawPicks, finaleBonuses) : rawPicks;
+
   const hasAnyFIA = picks.some((p) => p.strategy === "fia");
-  const outcomes: RaceOutcomeForEnergy[] = input.driverResults.map((dr) => ({
+  const outcomes: RaceOutcomeForEnergy[] = driverResults.map((dr) => ({
     driverCode: dr.driverCode,
     isDnf: dr.isDnf,
     racePos: dr.racePos,
@@ -64,16 +75,29 @@ export async function previewRaceScores(
     };
   });
 
-  const { scores, breakdowns } = calculateAllScoresWithBreakdown(
+  let { scores, breakdowns } = calculateAllScoresWithBreakdown(
     picksData,
     {
       fastestLap: input.fastestLap,
       hasRedFlag: input.hasRedFlag,
       hasSprintRedFlag: input.hasSprintRedFlag,
-      driverResults: input.driverResults,
+      driverResults,
     },
     race.hasSprint
   );
+
+  if (isFinale) {
+    const effects = await applySeasonFinaleScoreEffects(
+      race.season,
+      input.raceId,
+      finaleBonuses,
+      picks.map((p) => ({ userId: p.userId, team: p.team, driver1: p.driver1, driver2: p.driver2 })),
+      scores,
+      breakdowns
+    );
+    scores = effects.scores;
+    breakdowns = effects.breakdowns as typeof breakdowns;
+  }
 
   return { scores, breakdowns };
 }

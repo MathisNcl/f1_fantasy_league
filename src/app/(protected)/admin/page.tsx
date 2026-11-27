@@ -6,6 +6,7 @@ import RaceForm from "@/components/admin/RaceForm";
 import UsersList from "@/components/admin/UsersList";
 import AllowedEmailsList from "@/components/admin/AllowedEmailsList";
 import EnergyAdjust from "@/components/admin/EnergyAdjust";
+import SeasonFinaleDraw from "@/components/admin/SeasonFinaleDraw";
 
 export default async function AdminPage() {
   const session = await auth();
@@ -47,7 +48,10 @@ export default async function AdminPage() {
         <UsersList users={users} />
       </div>
 
-      <EnergyAdjust />
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+        <EnergyAdjust />
+        <SeasonFinaleDraw />
+      </div>
     </div>
   );
 }

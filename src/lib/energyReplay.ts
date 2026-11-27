@@ -2,6 +2,15 @@ import { prisma } from "./prisma";
 import { DRIVERS } from "./constants";
 import { applyRaceToEnergy, EnergyMap, RaceOutcomeForEnergy } from "./energy";
 import { calculateAllScoresWithBreakdown, DriverResultData, PickData } from "./scoring";
+import {
+  getFinalRaceId,
+  overrideCrevaison,
+  overrideFerrariDriver2,
+  applySeasonFinaleScoreEffects,
+  claimFinaleNotification,
+} from "./seasonFinale";
+import { sendOvertakeVictimEmail } from "./email";
+import { SeasonFinaleBonus } from "@prisma/client";
 
 // Clé de tri : les événements RACE d'un round passent avant les événements
 // MANUAL du même round (un ajustement manuel est toujours postérieur à la
@@ -117,6 +126,14 @@ export async function recomputeEnergyAndScoresFrom(
       createdAt: r.date,
     }));
 
+  // Bonus/malus de finale de saison (tirage unique en fin d'année) : fetch une
+  // seule fois, appliqués uniquement au step dont raceId correspond au dernier
+  // round de la saison.
+  const finalRaceId = await getFinalRaceId(season);
+  const finaleBonuses: SeasonFinaleBonus[] = finalRaceId
+    ? await prisma.seasonFinaleBonus.findMany({ where: { season, raceId: finalRaceId } })
+    : [];
+
   const manualSteps: ManualStep[] = staleManualEvents.map((ev) => ({
     type: "manual",
     round: ev.round,
@@ -146,11 +163,20 @@ export async function recomputeEnergyAndScoresFrom(
   }[] = [];
 
   const scoreUpserts: { userId: string; raceId: number; points: number; breakdown: string }[] = [];
+  let finaleOvertakeVictim: { userId: string; points: number } | null = null;
 
   for (const step of orderedSteps) {
     if (step.type === "race") {
-      const hasAnyFIA = step.picks.some((p) => p.strategy === "fia");
-      const outcomes: RaceOutcomeForEnergy[] = step.driverResults.map((dr) => ({
+      const isFinaleStep = finalRaceId !== null && step.raceId === finalRaceId;
+      const driverResults = isFinaleStep
+        ? overrideCrevaison(step.driverResults, finaleBonuses)
+        : step.driverResults;
+      // Stratégie Ferrari : surcharge le pick #2 de la cible SEULEMENT à ce
+      // stade (scoring, bien après la deadline) — jamais visible avant.
+      const picks = isFinaleStep ? overrideFerrariDriver2(step.picks, finaleBonuses) : step.picks;
+
+      const hasAnyFIA = picks.some((p) => p.strategy === "fia");
+      const outcomes: RaceOutcomeForEnergy[] = driverResults.map((dr) => ({
         driverCode: dr.driverCode,
         isDnf: dr.isDnf,
         racePos: dr.racePos,
@@ -158,7 +184,7 @@ export async function recomputeEnergyAndScoresFrom(
 
       const picksData: PickData[] = [];
 
-      for (const pick of step.picks) {
+      for (const pick of picks) {
         const pre = getEnergy(pick.userId);
         const { scoringEnergy, postEnergy } = applyRaceToEnergy(pick, pre, outcomes, hasAnyFIA);
 
@@ -191,16 +217,31 @@ export async function recomputeEnergyAndScoresFrom(
       }
 
       if (picksData.length > 0) {
-        const { scores, breakdowns } = calculateAllScoresWithBreakdown(
+        let { scores, breakdowns } = calculateAllScoresWithBreakdown(
           picksData,
           {
             fastestLap: step.fastestLap,
             hasRedFlag: step.hasRedFlag,
             hasSprintRedFlag: step.hasSprintRedFlag,
-            driverResults: step.driverResults,
+            driverResults,
           },
           step.hasSprint
         );
+
+        if (isFinaleStep) {
+          const effects = await applySeasonFinaleScoreEffects(
+            season,
+            step.raceId,
+            finaleBonuses,
+            picks.map((p) => ({ userId: p.userId, team: p.team, driver1: p.driver1, driver2: p.driver2 })),
+            scores,
+            breakdowns
+          );
+          scores = effects.scores;
+          breakdowns = effects.breakdowns as typeof breakdowns;
+          finaleOvertakeVictim = effects.overtakeVictim;
+        }
+
         for (const [userId, points] of Object.entries(scores)) {
           scoreUpserts.push({
             userId,
@@ -252,6 +293,24 @@ export async function recomputeEnergyAndScoresFrom(
       )
     ),
   ]);
+
+  // Mail "victime" Mode Overtake : seulement connu une fois les résultats de
+  // la finale traités (dépend du score réel de la course). Idempotent via
+  // claimFinaleNotification — un recalcul ultérieur ne renvoie pas le mail.
+  if (finalRaceId !== null && finaleOvertakeVictim) {
+    const claimed = await claimFinaleNotification(finalRaceId, finaleOvertakeVictim.userId, "OVERTAKE_VICTIM");
+    if (claimed) {
+      const victim = await prisma.user.findUnique({
+        where: { id: finaleOvertakeVictim.userId },
+        select: { name: true, email: true },
+      });
+      if (victim) {
+        sendOvertakeVictimEmail(victim.email, victim.name, finaleOvertakeVictim.points).catch((e) =>
+          console.error("Échec envoi mail Mode Overtake :", e)
+        );
+      }
+    }
+  }
 
   return { racesRecomputed: raceSteps.length };
 }

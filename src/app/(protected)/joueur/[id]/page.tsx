@@ -1,6 +1,7 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getRemainingTokens } from "@/lib/scoring";
+import { getFinalRaceId } from "@/lib/seasonFinale";
 import { DRIVERS, STRATEGIES } from "@/lib/constants";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -42,7 +43,8 @@ export default async function UserProfilePage({
   const picksForTokens = isOwnProfile
     ? seasonPicks
     : seasonPicks.filter((p) => now >= (p.race.deadline ?? p.race.date));
-  const remainingTokens = getRemainingTokens(picksForTokens, currentYear);
+  const finalRaceId = await getFinalRaceId(currentYear);
+  const remainingTokens = getRemainingTokens(picksForTokens, currentYear, finalRaceId);
   const totalPoints = scores.reduce((sum, s) => sum + s.points, 0);
 
   // Energy map (default 100%)

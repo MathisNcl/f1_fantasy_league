@@ -250,6 +250,9 @@ export default function LastRaceRecap({ race, entries, currentUserId }: Props) {
                         {bd.undercutLoss < 0 && (
                           <p className="text-red-300 text-xs mb-1">Undercut : {fmt(bd.undercutLoss)} pts</p>
                         )}
+                        {bd.seasonFinaleNotes?.map((note, i) => (
+                          <p key={i} className="text-pink-300 text-xs mb-1">{note}</p>
+                        ))}
                         <div className="flex justify-between items-center border-t border-gray-700 pt-2 mt-1">
                           <span className="text-gray-400 text-xs">Total calculé</span>
                           <span className="text-white font-bold text-sm">{bd.total} pts</span>

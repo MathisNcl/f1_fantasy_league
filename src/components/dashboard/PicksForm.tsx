@@ -6,6 +6,7 @@ import { Race, Pick } from "@prisma/client";
 import { TEAMS, STRATEGIES, DRIVERS } from "@/lib/constants";
 import { getPicksOpenDate, getPicksDeadline, formatPicksDate } from "@/lib/dates";
 import DriverSelect from "./DriverSelect";
+import SeasonFinaleWheel from "./SeasonFinaleWheel";
 
 type OtherUser = { id: string; name: string };
 
@@ -15,6 +16,7 @@ type Props = {
   energyMap: Record<string, number>;
   remainingTokens: Record<string, number>;
   otherUsers: OtherUser[];
+  isFinalRace?: boolean;
 };
 
 const STRATEGY_COLORS: Record<string, string> = {
@@ -35,12 +37,15 @@ export default function PicksForm({
   energyMap,
   remainingTokens,
   otherUsers,
+  isFinalRace = false,
 }: Props) {
   const router = useRouter();
   const [driver1, setDriver1] = useState(existingPick?.driver1 ?? "");
   const [driver2, setDriver2] = useState(existingPick?.driver2 ?? "");
   const [team, setTeam] = useState(existingPick?.team ?? "");
-  const [strategy, setStrategy] = useState(existingPick?.strategy ?? "");
+  // Dernier GP : plus de stratégies classiques, une valeur neutre sans effet
+  // ("medium") est envoyée automatiquement.
+  const [strategy, setStrategy] = useState(isFinalRace ? "medium" : existingPick?.strategy ?? "");
   const [drsTarget, setDrsTarget] = useState(existingPick?.drsTarget ?? "");
   const [huileMoteurTarget, setHuileMoteurTarget] = useState(
     (existingPick as (Pick & { huileMoteurTarget?: string | null }) | null)?.huileMoteurTarget ?? ""
@@ -264,7 +269,11 @@ export default function PicksForm({
             </select>
           </div>
 
+          {/* Dernier GP : encart bonus/malus de finale à la place des stratégies classiques */}
+          {isFinalRace && <SeasonFinaleWheel />}
+
           {/* Stratégie */}
+          {!isFinalRace && (
           <div>
             <label className="block text-sm font-medium text-gray-300 mb-1.5">
               Stratégie
@@ -321,9 +330,10 @@ export default function PicksForm({
               })}
             </div>
           </div>
+          )}
 
           {/* Cible DRS */}
-          {strategy === "drs" && (
+          {!isFinalRace && strategy === "drs" && (
             <div>
               <label className="block text-sm font-medium text-gray-300 mb-1.5">
                 Cible DRS (joueur)
@@ -350,7 +360,7 @@ export default function PicksForm({
           )}
 
           {/* Cible Huile moteur */}
-          {strategy === "huile_moteur" && (
+          {!isFinalRace && strategy === "huile_moteur" && (
             <div>
               <label className="block text-sm font-medium text-gray-300 mb-1.5">
                 Pilote boosté (Huile moteur)

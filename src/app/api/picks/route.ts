@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { STRATEGIES } from "@/lib/constants";
 import { getRemainingTokens } from "@/lib/scoring";
 import { getPicksOpenDate, getPicksDeadline } from "@/lib/dates";
+import { getFinalRaceId } from "@/lib/seasonFinale";
 
 export async function GET() {
   const session = await auth();
@@ -117,13 +118,19 @@ export async function POST(request: Request) {
     ? pastPicks.filter((p) => p.raceId !== Number(raceId))
     : pastPicks;
 
-  // Vérifier les tokens de stratégie
-  const remaining = getRemainingTokens(picksForTokenCount, race.season);
-  if ((remaining[strategy] ?? 0) <= 0) {
-    return NextResponse.json(
-      { error: `Plus de tokens disponibles pour la stratégie ${stratDef.label}` },
-      { status: 400 }
-    );
+  // Vérifier les tokens de stratégie (le dernier GP force une stratégie
+  // neutre, remplacée par l'encart bonus/malus de finale : pas de jeton
+  // à vérifier ni à consommer pour cette course).
+  const finalRaceId = await getFinalRaceId(race.season);
+  const isFinalRace = race.id === finalRaceId;
+  if (!isFinalRace) {
+    const remaining = getRemainingTokens(picksForTokenCount, race.season, finalRaceId);
+    if ((remaining[strategy] ?? 0) <= 0) {
+      return NextResponse.json(
+        { error: `Plus de tokens disponibles pour la stratégie ${stratDef.label}` },
+        { status: 400 }
+      );
+    }
   }
 
   const pick = await prisma.pick.upsert({

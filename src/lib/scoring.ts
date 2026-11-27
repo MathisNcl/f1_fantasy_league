@@ -95,6 +95,7 @@ export type ScoreBreakdown = {
   drsGain: number;       // points gagnés via DRS (0 si non activé)
   undercutLoss: number;  // points perdus à cause d'un undercut adverse (≤ 0)
   total: number;         // score final (après DRS/Undercut)
+  seasonFinaleNotes?: string[]; // effets des bonus/malus de finale de saison appliqués (si dernier GP)
 };
 
 // ---------------------------------------------------------------------------
@@ -582,13 +583,19 @@ export function computeDriverScoringStats(dr: DriverResultData, fastestLap: stri
 // Retourne le nombre de tokens restants pour chaque stratégie
 // ---------------------------------------------------------------------------
 export function getRemainingTokens(
-  picks: Array<{ strategy: string; race: { season: number } }>,
-  season: number
+  picks: Array<{ strategy: string; race: { season: number; id: number } }>,
+  season: number,
+  excludeRaceId?: number | null
 ): Record<string, number> {
   const result: Record<string, number> = {};
   for (const strat of STRATEGIES) {
+    // Le dernier GP force une stratégie neutre (encart bonus/malus de finale
+    // à la place) : il ne doit pas consommer de jeton de la saison.
     const used = picks.filter(
-      (p) => p.strategy === strat.code && p.race.season === season
+      (p) =>
+        p.strategy === strat.code &&
+        p.race.season === season &&
+        p.race.id !== excludeRaceId
     ).length;
     result[strat.code] = Math.max(0, strat.tokens - used);
   }

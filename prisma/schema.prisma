@@ -25,6 +25,9 @@ model User {
   driverEnergies    DriverEnergy[]
   energyEvents      EnergyEvent[]
   provisionalScores ProvisionalScore[]
+  seasonFinaleBonuses       SeasonFinaleBonus[] @relation("owner")
+  seasonFinaleTargetedBy    SeasonFinaleBonus[] @relation("target")
+  seasonFinaleNotifications SeasonFinaleNotification[]
 }
 
 model Race {
@@ -41,6 +44,8 @@ model Race {
   scores            Score[]
   energyEvents      EnergyEvent[]
   provisionalScores ProvisionalScore[]
+  seasonFinaleBonuses SeasonFinaleBonus[]
+  seasonFinaleNotifications SeasonFinaleNotification[]
 
   @@unique([round, season])
 }
@@ -155,6 +160,48 @@ model ProvisionalScore {
   race      Race     @relation(fields: [raceId], references: [id], onDelete: Cascade)
 
   @@unique([userId, raceId])
+}
+
+// Tirage unique des 7 bonus/malus de fin de saison, un par joueur, pour le
+// dernier GP de l'année. Le code détermine l'effet (voir src/lib/seasonFinale.ts) ;
+// les champs target* sont renseignés par le joueur après le reveal, pour les
+// bonus qui nécessitent de désigner une cible (pilote, écurie, ou adversaire).
+model SeasonFinaleBonus {
+  id               String    @id @default(cuid())
+  userId           String
+  season           Int
+  raceId           Int
+  code             String    // OCON | CREVAISON | PIT_STOP | SAFETY_CAR | OVERTAKE | BRESIL_2024 | FERRARI_STRATEGY
+  targetDriver     String?   // CREVAISON : code pilote forcé DNF
+  targetTeam       String?   // PIT_STOP : écurie pénalisée
+  targetUserId     String?   // FERRARI_STRATEGY : joueur visé
+  targetUserDriver String?   // FERRARI_STRATEGY : pilote imposé en pick #2 au joueur visé
+  seenAt           DateTime? // premier reveal (roue tournée)
+  resolvedAt       DateTime? // cible choisie (si nécessaire)
+  revealEmailSentAt DateTime? // mail comique envoyé au moment du reveal groupé
+  createdAt        DateTime  @default(now())
+  user             User      @relation("owner", fields: [userId], references: [id], onDelete: Cascade)
+  targetUser       User?     @relation("target", fields: [targetUserId], references: [id], onDelete: SetNull)
+  race             Race      @relation(fields: [raceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, season])
+}
+
+// Trace des mails comiques envoyés aux "victimes" d'un malus de finale
+// (joueur qui a pické le pilote/l'écurie visé, cible forcée Ferrari, joueur
+// doublé par Mode Overtake) — pas le tireur du bonus lui-même. Un malus peut
+// avoir plusieurs victimes (ex: Crevaison, Pit stop raté), d'où une table à
+// part plutôt qu'un simple champ sur SeasonFinaleBonus.
+model SeasonFinaleNotification {
+  id     String   @id @default(cuid())
+  raceId Int
+  userId String
+  code   String // CREVAISON_VICTIM | PIT_STOP_VICTIM | FERRARI_VICTIM | OVERTAKE_VICTIM
+  sentAt DateTime @default(now())
+  race   Race     @relation(fields: [raceId], references: [id], onDelete: Cascade)
+  user   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([raceId, userId, code])
 }
 
 model AllowedEmail {
